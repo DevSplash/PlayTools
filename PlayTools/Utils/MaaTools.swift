@@ -265,12 +265,16 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
 
     private func screencap(to connection: NWConnection) async throws {
         setupWindow()
-        let data = screenshot() ?? Data()
+        let data = await screenshot() ?? Data()
         try await connection.send(content: data.count.u32Bytes + data)
     }
 
-    private func screenshot() -> Data? {
-        guard let image = AKInterface.shared?.windowImage else {
+    private func screenshot() async -> Data? {
+        guard width > 0, height > 0 else {
+            logger.error("Window size is not ready")
+            return nil
+        }
+        guard let image = await AKInterface.shared?.windowImage() else {
             logger.error("Failed to fetch CGImage")
             return nil
         }
@@ -540,9 +544,13 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
         try await connection.send(content: data)
     }
 
-    private func bgrScreenshot() -> (Int, Int, Data)? {
+    private func bgrScreenshot() async -> (Int, Int, Data)? {
         setupWindow()
-        guard let image = AKInterface.shared?.windowImage else {
+        guard width > 0, height > 0 else {
+            logger.error("Window size is not ready")
+            return nil
+        }
+        guard let image = await AKInterface.shared?.windowImage() else {
             logger.error("Failed to fetch CGImage")
             return nil
         }
@@ -595,13 +603,13 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
     }
 
     private func bgrScreencap(to connection: NWConnection) async throws {
-        let (width, height, data) = bgrScreenshot() ?? (0, 0, Data())
+        let (width, height, data) = await bgrScreenshot() ?? (0, 0, Data())
         let payload = width.u32Bytes + height.u32Bytes + data.count.u32Bytes + data
         try await connection.send(content: payload)
     }
 
     private func nativeScreencap(to connection: NWConnection) async throws {
-        let (width, height, data) = bgrScreenshot() ?? (0, 0, Data())
+        let (width, height, data) = await bgrScreenshot() ?? (0, 0, Data())
         var payload = Data()
         payload.append(width.u32Bytes)
         payload.append(height.u32Bytes)

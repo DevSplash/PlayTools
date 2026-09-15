@@ -8,8 +8,12 @@
 import AppKit
 import CoreGraphics
 import Foundation
+import OSLog
+import ScreenCaptureKit
 
 // Add a lightweight struct so we can decode only the flag we care about
+// swiftlint:disable file_length type_body_length
+
 private struct AKAppSettingsData: Codable {
     var hideTitleBar: Bool?
     var floatingWindow: Bool?
@@ -109,15 +113,107 @@ class AKPlugin: NSObject, Plugin {
         }
     }
 
-    var windowImage: CGImage? {
-        guard let windowID = NSApplication.shared.windows.first?.windowNumber else {
+    private let logger = Logger(subsystem: "PlayTools", category: "MaaTools")
+
+    private var gameWindow: NSWindow? {
+        NSApplication.shared.keyWindow
+            ?? NSApplication.shared.mainWindow
+            ?? NSApplication.shared.windows.first { $0.isVisible }
+            ?? NSApplication.shared.windows.first
+    }
+
+    @MainActor private var windowID: CGWindowID? {
+        guard let windowNumber = gameWindow?.windowNumber else {
+            logger.error("Cannot find any window of the app")
             return nil
         }
-        return CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(windowID), [.bestResolution, .boundsIgnoreFraming])
+        return CGWindowID(windowNumber)
+    }
+
+    private func windowBounds(windowID: CGWindowID) -> CGRect? {
+        let infoList = CGWindowListCopyWindowInfo(.optionIncludingWindow, windowID)
+        for info in infoList as? [[CFString: Any]] ?? [] {
+            guard let number = info[kCGWindowNumber] as? NSNumber,
+                  number.int32Value == windowID else {
+                continue
+            }
+            if let dictionary = info[kCGWindowBounds] as? NSDictionary {
+                return CGRect(dictionaryRepresentation: dictionary)
+            }
+        }
+        return nil
+    }
+
+    // CGWindowListCreateImage(.null) returns nil on macOS 27.
+    @MainActor private var legacyWindowImage: CGImage? {
+        guard let windowID else {
+            return nil
+        }
+        guard var windowBounds = windowBounds(windowID: windowID) else {
+            logger.error("Cannot find the information of the window")
+            return nil
+        }
+        let size = windowContentRect.size
+        guard size.width > 0, size.height > 0, size.height <= windowBounds.height else {
+            logger.error("Invalid window content size: \(size.width)x\(size.height)")
+            return nil
+        }
+        let titlebarHeight = windowBounds.height - size.height
+        windowBounds.origin.y += titlebarHeight
+        windowBounds.size = size
+        return CGWindowListCreateImage(windowBounds, .optionIncludingWindow, windowID,
+                                       [.bestResolution, .boundsIgnoreFraming, .shouldBeOpaque])
+    }
+
+    @available(macOS 14.4, *)
+    private func captureImage(_ windowID: CGWindowID, size: CGSize) async throws -> CGImage? {
+        guard size.width > 0, size.height > 0 else {
+            logger.error("Invalid capture size: \(size.width)x\(size.height)")
+            return nil
+        }
+        let content = try await SCShareableContent.currentProcess
+        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
+            logger.error("Cannot find the shareable content of the window")
+            return nil
+        }
+        let filter = SCContentFilter(desktopIndependentWindow: window)
+        let info = SCShareableContent.info(for: filter)
+        guard size.height <= info.contentRect.height else {
+            logger.error("Invalid height: inner \(size.height), outer \(info.contentRect.height)")
+            return nil
+        }
+        let config = SCStreamConfiguration()
+        let scale = CGFloat(info.pointPixelScale)
+        config.width = max(1, Int(ceil(size.width * scale)))
+        config.height = max(1, Int(ceil(size.height * scale)))
+        config.sourceRect.origin.y += info.contentRect.height - size.height
+        config.sourceRect.size = size
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.colorSpaceName = CGColorSpace.sRGB
+        config.showsCursor = false
+        config.shouldBeOpaque = true
+        config.ignoreShadowsSingleWindow = true
+        config.ignoreGlobalClipSingleWindow = true
+        config.captureResolution = .best
+        return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
+    }
+
+    @MainActor func windowImage() async -> CGImage? {
+        if #available(macOS 14.4, *) {
+            do {
+                if let windowID,
+                   let image = try await captureImage(windowID, size: windowContentRect.size) {
+                    return image
+                }
+            } catch {
+                logger.error("ScreenCaptureKit current-process capture failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        return legacyWindowImage
     }
 
     var windowContentRect: CGRect {
-        guard let window = NSApplication.shared.windows.first else {
+        guard let window = gameWindow else {
             return CGRect()
         }
         return window.contentRect(forFrameRect: window.frame)
@@ -341,3 +437,5 @@ class AKPlugin: NSObject, Plugin {
         return decoded
     }()
 }
+
+// swiftlint:enable file_length type_body_length
