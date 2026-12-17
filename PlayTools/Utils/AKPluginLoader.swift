@@ -6,6 +6,7 @@
 //
 
 import Foundation
+import OSLog
 
 class AKInterface {
     public static var shared: Plugin?
@@ -27,6 +28,15 @@ class AKInterface {
         guard let pluginClass = bundle.principalClass as? Plugin.Type else { return nil }
 
         // 4. Create an instance of the plugin class
-        return pluginClass.init()
+        let plugin = pluginClass.init()
+        let logger = Logger(subsystem: "PlayTools", category: "MaaTools")
+        if #available(iOS 18.2, *) {
+            logger.info("Available iOS 18.2, enabling ScreenCaptureKit")
+            plugin.sckAvailable = true
+        } else {
+            logger.info("Unavailable iOS 18.2, fallback to Core Graphics")
+            plugin.sckAvailable = false
+        }
+        return plugin
     }
 }

@@ -25,6 +25,7 @@ private let MAX_MAA_TOOLS_PAYLOAD_LENGTH = TOUCH_SEQUENCE_HEADER_LENGTH
     + MAX_TOUCH_SEQUENCE_EVENTS * TOUCH_SEQUENCE_EVENT_LENGTH
 // Bounds queued payload bytes to roughly 2.25 MiB in the worst case, excluding Data overhead.
 private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
+private let MAX_ACTIVE_TOUCH_CONTACTS = 16
 
 @MainActor final class MaaTools {
     public static let shared = MaaTools()
@@ -328,7 +329,8 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
     }
 
     private func toucherDispatch(_ content: Data, touchState: MaaToolsTouchState) {
-        guard let event = touchEvent(in: content, at: 4, delayMicroseconds: 0) else { return }
+        let contact = content.count >= 10 ? Int(content[9]) : 0
+        guard let event = touchEvent(in: content, at: 4, delayMicroseconds: 0, contact: contact) else { return }
         setupWindow()
         dispatchTouch(event, touchState: touchState)
     }
@@ -455,7 +457,8 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
 
     private func touchEvent(in content: Data,
                             at offset: Int,
-                            delayMicroseconds: UInt32) -> MaaToolsTouchEvent? {
+                            delayMicroseconds: UInt32,
+                            contact: Int = 0) -> MaaToolsTouchEvent? {
         guard offset >= 0, offset + 5 <= content.count,
               let phase = MaaToolsTouchPhase(rawValue: content[offset]) else {
             return nil
@@ -463,34 +466,58 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
         return MaaToolsTouchEvent(delayMicroseconds: delayMicroseconds,
                                   phase: phase,
                                   x: content.u16(at: offset + 1),
-                                  y: content.u16(at: offset + 3))
+                                  y: content.u16(at: offset + 3),
+                                  contact: contact)
     }
 
     private func dispatchTouch(_ event: MaaToolsTouchEvent, touchState: MaaToolsTouchState) {
-        if event.phase == .down {
-            resetTouch(in: touchState)
-        }
-
         let point = CGPoint(x: event.x.divRound(by: scale),
                             y: event.y.divRound(by: scale))
-        touchState.lastTouchPoint = point
-        Toucher.touchcam(point: point, phase: event.phase.uiPhase, context: touchState.context,
+
+        let contactState: MaaToolsTouchContact
+        if event.phase == .down {
+            resetTouch(contact: event.contact, in: touchState)
+            guard touchState.contacts.count < MAX_ACTIVE_TOUCH_CONTACTS else {
+                logger.warning("Ignoring touch down for contact \(event.contact): active contact limit reached")
+                return
+            }
+            let newContact = MaaToolsTouchContact()
+            touchState.contacts[event.contact] = newContact
+            contactState = newContact
+        } else {
+            guard let existing = touchState.contacts[event.contact] else { return }
+            contactState = existing
+        }
+
+        contactState.lastTouchPoint = point
+        Toucher.touchcam(point: point, phase: event.phase.uiPhase, context: contactState.context,
                          actionName: event.phase.actionName, keyName: "touch")
-        if event.phase == .up {
-            touchState.lastTouchPoint = nil
+        if event.phase == .up || !contactState.context.isActive {
+            contactState.lastTouchPoint = nil
+            touchState.contacts.removeValue(forKey: event.contact)
         }
     }
 
-    private func resetTouch(in touchState: MaaToolsTouchState) {
-        guard touchState.context.isActive else {
-            touchState.lastTouchPoint = nil
+    private func resetTouch(contact: Int, in touchState: MaaToolsTouchState) {
+        guard let contactState = touchState.contacts.removeValue(forKey: contact) else {
+            return
+        }
+        guard contactState.context.isActive else {
+            contactState.lastTouchPoint = nil
             return
         }
 
-        Toucher.touchcam(point: touchState.lastTouchPoint ?? .zero, phase: .cancelled,
-                         context: touchState.context,
+        Toucher.touchcam(point: contactState.lastTouchPoint ?? .zero, phase: .cancelled,
+                         context: contactState.context,
                          actionName: "cancel", keyName: "touch")
-        touchState.lastTouchPoint = nil
+        contactState.lastTouchPoint = nil
+    }
+
+    private func resetTouch(in touchState: MaaToolsTouchState) {
+        let contacts = Array(touchState.contacts.keys)
+        for contact in contacts {
+            resetTouch(contact: contact, in: touchState)
+        }
     }
 
     private func connectionDidClose(_ touchState: MaaToolsTouchState) {
@@ -638,15 +665,9 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
             return nil
         }
 
-        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
-        let bitmapInfo = CGBitmapInfo(alpha: .noneSkipLast, byteOrder: .orderDefault)
-
-        let format = vImage_CGImageFormat(bitsPerComponent: 8, bitsPerPixel: 32,
-                                          colorSpace: colorSpace, bitmapInfo: bitmapInfo)
-
         let buffer: vImage_Buffer
         do {
-            buffer = try vImage_Buffer(cgImage: image, format: format!)
+            buffer = try makeBgrBuffer(image)
             logger.debug("Got buffer: \(buffer.width)x\(buffer.height)")
         } catch {
             logger.error("Failed to create buffer: \(error.localizedDescription)")
@@ -675,8 +696,13 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
                                 height: contentHeight, width: buffer.width,
                                 rowBytes: 3 * Int(buffer.width))
 
-        vImagePermuteChannels_ARGB8888(&src, &src, [2, 1, 0, 3], vImage_Flags(kvImageNoFlags))
-        vImageConvert_RGBA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
+        let result = vImageConvert_RGBA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
+        guard result == kvImageNoError else {
+            let detail = vImage.Error(vImageError: result).localizedDescription
+            logger.error("Failed to remove alpha: \(detail, privacy: .public)")
+            bgrBuffer.deallocate()
+            return nil
+        }
 
         let data = Data(bytesNoCopy: bgrBuffer, count: bgrLength, deallocator: .custom { pointer, _ in
             pointer.deallocate()
@@ -741,6 +767,7 @@ private struct MaaToolsTouchEvent {
     let phase: MaaToolsTouchPhase
     let x: Int
     let y: Int
+    let contact: Int
 }
 
 private enum MaaToolsTouchPhase: UInt8 {
@@ -771,9 +798,13 @@ private enum MaaToolsTouchPhase: UInt8 {
     }
 }
 
-@MainActor private final class MaaToolsTouchState {
+@MainActor private final class MaaToolsTouchContact {
     let context = Toucher.TouchContext()
     var lastTouchPoint: CGPoint?
+}
+
+@MainActor private final class MaaToolsTouchState {
+    var contacts = [Int: MaaToolsTouchContact]()
     private var activeSequenceTask: Task<Void, Error>?
     private(set) var connectionClosed = false
 
@@ -876,3 +907,36 @@ private extension NWConnection {
 }
 
 // swiftlint:enable large_tuple line_length
+
+private extension MaaTools {
+    static let srgbColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    static let bgrXFormat = vImage_CGImageFormat(
+        bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        colorSpace: srgbColorSpace,
+        bitmapInfo: CGBitmapInfo(alpha: .noneSkipFirst, byteOrder: .order32Little)
+    )!
+
+    func matchesBGRAFormat(_ image: CGImage) -> Bool {
+        guard image.bitsPerComponent == 8,
+              image.bitsPerPixel == 32,
+              image.colorSpace == Self.srgbColorSpace,
+              image.byteOrderInfo == .order32Little else {
+            return false
+        }
+        switch image.alphaInfo {
+        case .first, .noneSkipFirst, .premultipliedFirst:
+            return true
+        default:
+            return false
+        }
+    }
+
+    func makeBgrBuffer(_ image: CGImage) throws -> vImage_Buffer {
+        if matchesBGRAFormat(image) {
+            return try vImage_Buffer(cgImage: image)
+        }
+        return try vImage_Buffer(cgImage: image, format: Self.bgrXFormat)
+    }
+}

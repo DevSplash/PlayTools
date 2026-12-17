@@ -100,6 +100,8 @@ class AKPlugin: NSObject, Plugin {
         NSApplication.shared.windows.first!.styleMask.contains(.fullScreen)
     }
 
+    var sckAvailable = true
+
     var windowTitle: String? {
         get {
             NSApplication.shared.windows.first?.title
@@ -228,7 +230,7 @@ class AKPlugin: NSObject, Plugin {
         let targetWindowID = windowID
         let size = windowContentRect.size
 
-        if let targetWindowID {
+        if let targetWindowID, sckAvailable {
             var hasScreenRecordingAccess = CGPreflightScreenCaptureAccess()
             if !hasScreenRecordingAccess,
                requiresScreenRecordingForCapture,

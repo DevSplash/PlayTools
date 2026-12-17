@@ -33,6 +33,7 @@ public protocol Plugin: NSObjectProtocol {
     func urlForApplicationWithBundleIdentifier(_ value: String) -> URL?
     func setMenuBarVisible(_ value: Bool)
 
+    var sckAvailable: Bool { get set }
     var windowTitle: String? { get set }
     @MainActor func windowImage() async -> CGImage?
     var windowContentRect: CGRect { get }
