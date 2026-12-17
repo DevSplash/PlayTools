@@ -16,6 +16,12 @@
 		6E84A14528D0F94E00BF7495 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = AA818CBA287ABFD5000BEE9D /* UIKit.framework */; };
 		6E84A15028D0F97500BF7495 /* AKInterface.bundle in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 6E84A14C28D0F96D00BF7495 /* AKInterface.bundle */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		83B1FB7129C9AB94003BBBD4 /* MaaTools.swift in Sources */ = {isa = PBXBuildFile; fileRef = 83B1FB7029C9AB94003BBBD4 /* MaaTools.swift */; };
+		7A10C01130480001007E2037 /* MetalCaptureHook.h in Headers */ = {isa = PBXBuildFile; fileRef = 7A10C00130480001007E2037 /* MetalCaptureHook.h */; };
+		7A10C01230480001007E2037 /* MetalCaptureHook.m in Sources */ = {isa = PBXBuildFile; fileRef = 7A10C00230480001007E2037 /* MetalCaptureHook.m */; };
+		7A10C01330480001007E2037 /* MetalCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A10C00330480001007E2037 /* MetalCapture.swift */; };
+		7A10C01430480001007E2037 /* MetalFrameCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A10C00430480001007E2037 /* MetalFrameCapture.swift */; };
+		7A10C01630480001007E2037 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A10C00630480001007E2037 /* Metal.framework */; };
+		7A10C01730480001007E2037 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 7A10C00730480001007E2037 /* QuartzCore.framework */; };
 		951D8275299D097C00D35B20 /* Playtools.strings in Resources */ = {isa = PBXBuildFile; fileRef = 951D8277299D097C00D35B20 /* Playtools.strings */; };
 		954389C22B38922400B063BB /* MouseArea.swift in Sources */ = {isa = PBXBuildFile; fileRef = 954389C12B38922400B063BB /* MouseArea.swift */; };
 		954389C42B38968C00B063BB /* Joystick.swift in Sources */ = {isa = PBXBuildFile; fileRef = 954389C32B38968C00B063BB /* Joystick.swift */; };
@@ -114,6 +120,12 @@
 		65F0487A0C752EE4930AF0AB /* UserPluginLoader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UserPluginLoader.swift; sourceTree = "<group>"; };
 		6E84A14C28D0F96D00BF7495 /* AKInterface.bundle */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = AKInterface.bundle; sourceTree = BUILT_PRODUCTS_DIR; };
 		83B1FB7029C9AB94003BBBD4 /* MaaTools.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MaaTools.swift; sourceTree = "<group>"; };
+		7A10C00130480001007E2037 /* MetalCaptureHook.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = MetalCaptureHook.h; sourceTree = "<group>"; };
+		7A10C00230480001007E2037 /* MetalCaptureHook.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = MetalCaptureHook.m; sourceTree = "<group>"; };
+		7A10C00330480001007E2037 /* MetalCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalCapture.swift; sourceTree = "<group>"; };
+		7A10C00430480001007E2037 /* MetalFrameCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MetalFrameCapture.swift; sourceTree = "<group>"; };
+		7A10C00630480001007E2037 /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		7A10C00730480001007E2037 /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		951D8276299D097C00D35B20 /* en */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = en; path = en.lproj/Playtools.strings; sourceTree = "<group>"; };
 		951D8278299D098000D35B20 /* zh-Hans */ = {isa = PBXFileReference; lastKnownFileType = text.plist.strings; name = "zh-Hans"; path = "zh-Hans.lproj/Playtools.strings"; sourceTree = "<group>"; };
 		954389C12B38922400B063BB /* MouseArea.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MouseArea.swift; sourceTree = "<group>"; };
@@ -210,6 +222,8 @@
 				B6D774FF2ACFC3D900C0D9D8 /* SwordRPC in Frameworks */,
 				6E84A14528D0F94E00BF7495 /* UIKit.framework in Frameworks */,
 				AA818CB9287ABFB1000BEE9D /* IOKit.framework in Frameworks */,
+				7A10C01630480001007E2037 /* Metal.framework in Frameworks */,
+				7A10C01730480001007E2037 /* QuartzCore.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -224,6 +238,17 @@
 				6E76639628D0FA6200DE4AF9 /* AKInterface-Bridging-Header.h */,
 			);
 			name = AKInterface;
+			sourceTree = "<group>";
+		};
+		7A10C00530480001007E2037 /* Captures */ = {
+			isa = PBXGroup;
+			children = (
+				7A10C00130480001007E2037 /* MetalCaptureHook.h */,
+				7A10C00230480001007E2037 /* MetalCaptureHook.m */,
+				7A10C00330480001007E2037 /* MetalCapture.swift */,
+				7A10C00430480001007E2037 /* MetalFrameCapture.swift */,
+			);
+			path = Captures;
 			sourceTree = "<group>";
 		};
 		954389BE2B37C75C00B063BB /* Models */ = {
@@ -447,6 +472,7 @@
 				AA719799287A481500623C15 /* Editor */,
 				954389D02B3A010E00B063BB /* Keymap */,
 				AA719791287A481500623C15 /* Utils */,
+				7A10C00530480001007E2037 /* Captures */,
 				AA71970A287A44D200623C15 /* Info.plist */,
 				AA719704287A44D200623C15 /* PlaySettings.swift */,
 				AA719706287A44D200623C15 /* PlayCover.swift */,
@@ -539,6 +565,8 @@
 			children = (
 				AA818CBA287ABFD5000BEE9D /* UIKit.framework */,
 				AA818CB8287ABFB1000BEE9D /* IOKit.framework */,
+				7A10C00630480001007E2037 /* Metal.framework */,
+				7A10C00730480001007E2037 /* QuartzCore.framework */,
 			);
 			name = Frameworks;
 			sourceTree = "<group>";
@@ -577,6 +605,7 @@
 				AA719862287A81A000623C15 /* UITouch-KIFAdditions.h in Headers */,
 				AA71986B287A81A000623C15 /* UIApplication+Private.h in Headers */,
 				AA71986D287A81A000623C15 /* PTFakeMetaTouch.h in Headers */,
+				7A10C01130480001007E2037 /* MetalCaptureHook.h in Headers */,
 				AA719870287A81A000623C15 /* UIEvent+Private.h in Headers */,
 				AA71970E287A44D200623C15 /* PlayLoader.h in Headers */,
 				AA719872287A81A000623C15 /* UITouch+Private.h in Headers */,
@@ -760,6 +789,9 @@
 				9562D1752AB52479002C329D /* EditorMouseEventAdapter.swift in Sources */,
 				AA7197AA287A481500623C15 /* Toast.swift in Sources */,
 				83B1FB7129C9AB94003BBBD4 /* MaaTools.swift in Sources */,
+				7A10C01230480001007E2037 /* MetalCaptureHook.m in Sources */,
+				7A10C01330480001007E2037 /* MetalCapture.swift in Sources */,
+				7A10C01430480001007E2037 /* MetalFrameCapture.swift in Sources */,
 				AA719789287A480D00623C15 /* PlayInput.swift in Sources */,
 				AA71970B287A44D200623C15 /* PlayLoader.m in Sources */,
 				9555ED332C058E36006E469C /* DebugController.swift in Sources */,

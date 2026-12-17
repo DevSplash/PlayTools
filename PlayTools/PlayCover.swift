@@ -21,6 +21,10 @@ public class PlayCover: NSObject {
         DiscordIPC.shared.initialize()
         logNativeScaling()
 
+        if MetalFrameCapture.installation == true {
+            print("[PlayTools] Installed Metal capture hooks.")
+        }
+
         DispatchQueue.main.async {
             MaaTools.shared.initialize()
         }

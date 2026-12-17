@@ -6,6 +6,7 @@
 //
 
 import Accelerate
+import Metal
 import Network
 import OSLog
 
@@ -39,6 +40,7 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
     private var height = 0
     private var lastWindowMetrics: String?
     private var lastScrnResampleWarning: String?
+    private var loggedMetalFallback = false
 
     // ['M', 'A', 'A', 0x00]
     private let connectionMagic = Data([0x4d, 0x41, 0x41, 0x00])
@@ -62,6 +64,8 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
     private let rectMagic = Data([0x52, 0x45, 0x43, 0x54])
     // ['B', 'G', 'R', 0x01]
     private let bgrMagic = Data([0x42, 0x47, 0x52, 0x01])
+    // ['M', 'T', 'L', 0x00]
+    private let mtlMagic = Data([0x4d, 0x54, 0x4c, 0x00])
     // ['N', 'A', 'T', 'V']
     private let nativeScreencapMagic = Data([0x4e, 0x41, 0x54, 0x56])
 
@@ -207,6 +211,8 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
                 try await rectangle(to: connection)
             case bgrMagic:
                 try await bgrScreencap(to: connection)
+            case mtlMagic:
+                try await mtlScreencap(to: connection)
             case nativeScreencapMagic:
                 try await nativeScreencap(to: connection)
             default:
@@ -273,6 +279,9 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
         guard width > 0, height > 0 else {
             logger.error("Window size is not ready")
             return nil
+        }
+        if let metalData = await metalRgbaScreenshot() {
+            return metalData
         }
         guard let image = await AKInterface.shared?.windowImage() else {
             logger.error("Failed to fetch CGImage")
@@ -544,11 +553,143 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
         try await connection.send(content: data)
     }
 
+    private func captureMetalFrame() async -> MetalCapture? {
+        guard MetalFrameCapture.installation == true else {
+            return nil
+        }
+        do {
+            let frame = try await MetalFrameCapture.shared.capture()
+            loggedMetalFallback = false
+            return frame
+        } catch {
+            if !loggedMetalFallback {
+                loggedMetalFallback = true
+                let detail = error.localizedDescription
+                logger.error("Metal capture failed (\(detail, privacy: .public)), falling back")
+            }
+            return nil
+        }
+    }
+
+    private func convertMetalFrameToBgr(_ frame: MetalCapture) -> (Int, Int, Data)? {
+        var src = vImage_Buffer(
+            data: frame.buffer.contents(),
+            height: vImagePixelCount(frame.height),
+            width: vImagePixelCount(frame.width),
+            rowBytes: frame.bytesPerRow
+        )
+
+        let bgrLength = 3 * frame.height * frame.width
+        let bgrBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bgrLength)
+        var dst = vImage_Buffer(
+            data: bgrBuffer,
+            height: vImagePixelCount(frame.height),
+            width: vImagePixelCount(frame.width),
+            rowBytes: 3 * frame.width
+        )
+
+        let result: vImage_Error
+        switch frame.pixelFormat {
+        case .bgra8Unorm, .bgra8Unorm_srgb:
+            result = vImageConvert_RGBA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
+        case .rgba8Unorm, .rgba8Unorm_srgb:
+            result = vImageConvert_BGRA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
+        default:
+            bgrBuffer.deallocate()
+            return nil
+        }
+
+        guard result == kvImageNoError else {
+            logger.error("Failed to convert Metal frame to BGR: \(result)")
+            bgrBuffer.deallocate()
+            return nil
+        }
+
+        let data = Data(bytesNoCopy: bgrBuffer, count: bgrLength, deallocator: .custom { pointer, _ in
+            pointer.deallocate()
+        })
+        return (frame.width, frame.height, data)
+    }
+
+    private func metalRgbaScreenshot() async -> Data? {
+        guard let frame = await captureMetalFrame() else {
+            return nil
+        }
+
+        var src = vImage_Buffer(
+            data: frame.buffer.contents(),
+            height: vImagePixelCount(frame.height),
+            width: vImagePixelCount(frame.width),
+            rowBytes: frame.bytesPerRow
+        )
+
+        let rgbaBytesPerRow = 4 * frame.width
+        let rgbaLength = rgbaBytesPerRow * frame.height
+        let rgbaBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: rgbaLength)
+        var rgba = vImage_Buffer(
+            data: rgbaBuffer,
+            height: vImagePixelCount(frame.height),
+            width: vImagePixelCount(frame.width),
+            rowBytes: rgbaBytesPerRow
+        )
+
+        let permuteMap: [UInt8]
+        switch frame.pixelFormat {
+        case .bgra8Unorm, .bgra8Unorm_srgb:
+            permuteMap = [2, 1, 0, 3]
+        case .rgba8Unorm, .rgba8Unorm_srgb:
+            permuteMap = [0, 1, 2, 3]
+        default:
+            rgbaBuffer.deallocate()
+            return nil
+        }
+
+        let permuteResult = vImagePermuteChannels_ARGB8888(
+            &src, &rgba, permuteMap, vImage_Flags(kvImageNoFlags)
+        )
+        guard permuteResult == kvImageNoError else {
+            rgbaBuffer.deallocate()
+            return nil
+        }
+
+        if frame.width == width && frame.height == height {
+            return Data(bytesNoCopy: rgbaBuffer, count: rgbaLength, deallocator: .custom { pointer, _ in
+                pointer.deallocate()
+            })
+        }
+
+        defer { rgbaBuffer.deallocate() }
+        return scaleRgbaBuffer(&rgba)
+    }
+
+    private func scaleRgbaBuffer(_ source: inout vImage_Buffer) -> Data? {
+        let outLength = 4 * height * width
+        let outBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: outLength)
+        var dst = vImage_Buffer(
+            data: outBuffer,
+            height: vImagePixelCount(height),
+            width: vImagePixelCount(width),
+            rowBytes: 4 * width
+        )
+        let scaleResult = vImageScale_ARGB8888(&source, &dst, nil, vImage_Flags(kvImageHighQualityResampling))
+        guard scaleResult == kvImageNoError else {
+            outBuffer.deallocate()
+            return nil
+        }
+        return Data(bytesNoCopy: outBuffer, count: outLength, deallocator: .custom { pointer, _ in
+            pointer.deallocate()
+        })
+    }
+
     private func bgrScreenshot() async -> (Int, Int, Data)? {
         setupWindow()
         guard width > 0, height > 0 else {
             logger.error("Window size is not ready")
             return nil
+        }
+        if let frame = await captureMetalFrame(),
+           let metalResult = convertMetalFrameToBgr(frame) {
+            return metalResult
         }
         guard let image = await AKInterface.shared?.windowImage() else {
             logger.error("Failed to fetch CGImage")
@@ -604,6 +745,18 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
 
     private func bgrScreencap(to connection: NWConnection) async throws {
         let (width, height, data) = await bgrScreenshot() ?? (0, 0, Data())
+        let payload = width.u32Bytes + height.u32Bytes + data.count.u32Bytes + data
+        try await connection.send(content: payload)
+    }
+
+    private func mtlScreencap(to connection: NWConnection) async throws {
+        let (width, height, data): (Int, Int, Data)
+        if let frame = await captureMetalFrame(),
+           let result = convertMetalFrameToBgr(frame) {
+            (width, height, data) = result
+        } else {
+            (width, height, data) = (0, 0, Data())
+        }
         let payload = width.u32Bytes + height.u32Bytes + data.count.u32Bytes + data
         try await connection.send(content: payload)
     }

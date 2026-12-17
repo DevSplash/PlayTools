@@ -104,6 +104,8 @@ enum ContentScaleCompensationMode: Int, Codable, Hashable {
 
     @objc lazy var maaToolsPort = settingsData.maaToolsPort
 
+    @objc lazy var enableMetalCapture = settingsData.enableMetalCapture ?? true
+
     @objc lazy var windowFixMethod = settingsData.windowFixMethod
 
     @objc lazy var macOSNativeScaling = settingsData.usesMacOSNativeScaling
@@ -160,6 +162,7 @@ struct AppSettingsData: Codable {
     var windowFixMethod = 0
     var maaTools = false
     var maaToolsPort = 1717
+    var enableMetalCapture: Bool?
     var rootWorkDir = true
     var noKMOnInput = false
     var enableScrollWheel = true
