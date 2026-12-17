@@ -561,6 +561,8 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
             let frame = try await MetalFrameCapture.shared.capture()
             loggedMetalFallback = false
             return frame
+        } catch MetalCaptureError.noFramesObserved {
+            return nil
         } catch {
             if !loggedMetalFallback {
                 loggedMetalFallback = true
@@ -572,94 +574,34 @@ private let MAX_BUFFERED_MAA_TOOLS_MESSAGES = 256
     }
 
     private func convertMetalFrameToBgr(_ frame: MetalCapture) -> (Int, Int, Data)? {
-        var src = vImage_Buffer(
-            data: frame.buffer.contents(),
-            height: vImagePixelCount(frame.height),
-            width: vImagePixelCount(frame.width),
-            rowBytes: frame.bytesPerRow
-        )
-
-        let bgrLength = 3 * frame.height * frame.width
-        let bgrBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: bgrLength)
-        var dst = vImage_Buffer(
-            data: bgrBuffer,
-            height: vImagePixelCount(frame.height),
-            width: vImagePixelCount(frame.width),
-            rowBytes: 3 * frame.width
-        )
-
-        let result: vImage_Error
-        switch frame.pixelFormat {
-        case .bgra8Unorm, .bgra8Unorm_srgb:
-            result = vImageConvert_RGBA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
-        case .rgba8Unorm, .rgba8Unorm_srgb:
-            result = vImageConvert_BGRA8888toRGB888(&src, &dst, vImage_Flags(kvImageNoFlags))
-        default:
-            bgrBuffer.deallocate()
+        guard let data = frame.makeBGRData() else {
             return nil
         }
-
-        guard result == kvImageNoError else {
-            logger.error("Failed to convert Metal frame to BGR: \(result)")
-            bgrBuffer.deallocate()
-            return nil
-        }
-
-        let data = Data(bytesNoCopy: bgrBuffer, count: bgrLength, deallocator: .custom { pointer, _ in
-            pointer.deallocate()
-        })
         return (frame.width, frame.height, data)
     }
 
     private func metalRgbaScreenshot() async -> Data? {
-        guard let frame = await captureMetalFrame() else {
-            return nil
-        }
-
-        var src = vImage_Buffer(
-            data: frame.buffer.contents(),
-            height: vImagePixelCount(frame.height),
-            width: vImagePixelCount(frame.width),
-            rowBytes: frame.bytesPerRow
-        )
-
-        let rgbaBytesPerRow = 4 * frame.width
-        let rgbaLength = rgbaBytesPerRow * frame.height
-        let rgbaBuffer = UnsafeMutablePointer<UInt8>.allocate(capacity: rgbaLength)
-        var rgba = vImage_Buffer(
-            data: rgbaBuffer,
-            height: vImagePixelCount(frame.height),
-            width: vImagePixelCount(frame.width),
-            rowBytes: rgbaBytesPerRow
-        )
-
-        let permuteMap: [UInt8]
-        switch frame.pixelFormat {
-        case .bgra8Unorm, .bgra8Unorm_srgb:
-            permuteMap = [2, 1, 0, 3]
-        case .rgba8Unorm, .rgba8Unorm_srgb:
-            permuteMap = [0, 1, 2, 3]
-        default:
-            rgbaBuffer.deallocate()
-            return nil
-        }
-
-        let permuteResult = vImagePermuteChannels_ARGB8888(
-            &src, &rgba, permuteMap, vImage_Flags(kvImageNoFlags)
-        )
-        guard permuteResult == kvImageNoError else {
-            rgbaBuffer.deallocate()
+        guard let frame = await captureMetalFrame(),
+              var rgbaData = frame.makeRGBAData() else {
             return nil
         }
 
         if frame.width == width && frame.height == height {
-            return Data(bytesNoCopy: rgbaBuffer, count: rgbaLength, deallocator: .custom { pointer, _ in
-                pointer.deallocate()
-            })
+            return rgbaData
         }
 
-        defer { rgbaBuffer.deallocate() }
-        return scaleRgbaBuffer(&rgba)
+        return rgbaData.withUnsafeMutableBytes { rawBuffer in
+            guard let baseAddress = rawBuffer.baseAddress else {
+                return nil
+            }
+            var rgba = vImage_Buffer(
+                data: baseAddress,
+                height: vImagePixelCount(frame.height),
+                width: vImagePixelCount(frame.width),
+                rowBytes: 4 * frame.width
+            )
+            return scaleRgbaBuffer(&rgba)
+        }
     }
 
     private func scaleRgbaBuffer(_ source: inout vImage_Buffer) -> Data? {

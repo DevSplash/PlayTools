@@ -114,6 +114,13 @@ class AKPlugin: NSObject, Plugin {
     }
 
     private let logger = Logger(subsystem: "PlayTools", category: "MaaTools")
+    private var requestedScreenCaptureAccess = false
+
+    private var requiresScreenRecordingForCapture: Bool {
+        ProcessInfo.processInfo.isOperatingSystemAtLeast(
+            OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+        )
+    }
 
     private var gameWindow: NSWindow? {
         NSApplication.shared.keyWindow
@@ -165,17 +172,8 @@ class AKPlugin: NSObject, Plugin {
                                        [.bestResolution, .boundsIgnoreFraming, .shouldBeOpaque])
     }
 
-    @available(macOS 14.4, *)
-    private func captureImage(_ windowID: CGWindowID, size: CGSize) async throws -> CGImage? {
-        guard size.width > 0, size.height > 0 else {
-            logger.error("Invalid capture size: \(size.width)x\(size.height)")
-            return nil
-        }
-        let content = try await SCShareableContent.currentProcess
-        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
-            logger.error("Cannot find the shareable content of the window")
-            return nil
-        }
+    @available(macOS 14.0, *)
+    private func captureWindow(_ window: SCWindow, size: CGSize) async throws -> CGImage? {
         let filter = SCContentFilter(desktopIndependentWindow: window)
         let info = SCShareableContent.info(for: filter)
         guard size.height <= info.contentRect.height else {
@@ -198,15 +196,67 @@ class AKPlugin: NSObject, Plugin {
         return try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
     }
 
+    @available(macOS 14.0, *)
+    private func captureWithScreenRecording(_ windowID: CGWindowID, size: CGSize) async throws -> CGImage? {
+        guard size.width > 0, size.height > 0 else {
+            logger.error("Invalid capture size: \(size.width)x\(size.height)")
+            return nil
+        }
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
+            logger.error("Cannot find the shareable content of the window")
+            return nil
+        }
+        return try await captureWindow(window, size: size)
+    }
+
+    @available(macOS 14.4, *)
+    private func captureCurrentProcess(_ windowID: CGWindowID, size: CGSize) async throws -> CGImage? {
+        guard size.width > 0, size.height > 0 else {
+            logger.error("Invalid capture size: \(size.width)x\(size.height)")
+            return nil
+        }
+        let content = try await SCShareableContent.currentProcess
+        guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
+            logger.error("Cannot find the shareable content of the window")
+            return nil
+        }
+        return try await captureWindow(window, size: size)
+    }
+
     @MainActor func windowImage() async -> CGImage? {
-        if #available(macOS 14.4, *) {
-            do {
-                if let windowID,
-                   let image = try await captureImage(windowID, size: windowContentRect.size) {
-                    return image
+        let targetWindowID = windowID
+        let size = windowContentRect.size
+
+        if let targetWindowID {
+            var hasScreenRecordingAccess = CGPreflightScreenCaptureAccess()
+            if !hasScreenRecordingAccess,
+               requiresScreenRecordingForCapture,
+               !requestedScreenCaptureAccess {
+                requestedScreenCaptureAccess = true
+                logger.log("Requesting Screen Recording permission for window capture fallback")
+                hasScreenRecordingAccess = CGRequestScreenCaptureAccess()
+            }
+
+            if #available(macOS 14.0, *), hasScreenRecordingAccess {
+                do {
+                    if let image = try await captureWithScreenRecording(targetWindowID, size: size) {
+                        return image
+                    }
+                } catch {
+                    let detail = error.localizedDescription
+                    logger.error("ScreenCaptureKit full capture failed: \(detail, privacy: .public)")
                 }
-            } catch {
-                logger.error("ScreenCaptureKit current-process capture failed: \(error.localizedDescription, privacy: .public)")
+            }
+            if #available(macOS 14.4, *) {
+                do {
+                    if let image = try await captureCurrentProcess(targetWindowID, size: size) {
+                        return image
+                    }
+                } catch {
+                    let detail = error.localizedDescription
+                    logger.error("ScreenCaptureKit current-process capture failed: \(detail, privacy: .public)")
+                }
             }
         }
         return legacyWindowImage

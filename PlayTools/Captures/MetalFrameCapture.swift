@@ -43,6 +43,7 @@ private struct BlitRequest: @unchecked Sendable {
     let drawable: any CAMetalDrawable
     let texture: any MTLTexture
     let bytesPerRow: Int
+    let frameIndex: UInt64
     let buffer: MetalCaptureBuffer
     let continuation: CheckedContinuation<MetalCapture, any Error>
 }
@@ -51,7 +52,7 @@ final class MetalFrameCapture: @unchecked Sendable {
     static let shared = MetalFrameCapture()
 
     private let state = MetalCaptureState()
-    private let buffers = MetalCaptureBufferPool(capacity: 3)
+    private let buffers = MetalCaptureBufferPool(capacity: 4)
     private let logLock = os_unfair_lock_t.allocate(capacity: 1)
     private var loggedFramebufferOnlyWarning = false
     private var loggedUnsupportedFormat: UInt?
@@ -83,23 +84,35 @@ final class MetalFrameCapture: @unchecked Sendable {
             break
         }
 
+        guard state.hasObservedMetalFrame else {
+            throw MetalCaptureError.noFramesObserved
+        }
+
         let requestID = state.nextRequestID()
         let timeoutNanos = UInt64(max(0.1, timeout) * 1_000_000_000)
         let timeoutBox = CaptureTimeoutBox()
         defer { timeoutBox.cancel() }
 
-        return try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { continuation in
-                state.register(requestID: requestID, continuation: continuation)
-                let task = Task.detached { [state] in
-                    try? await Task.sleep(nanoseconds: timeoutNanos)
-                    state.cancel(requestID: requestID, error: MetalCaptureError.timedOut)
+        do {
+            return try await withTaskCancellationHandler {
+                try await withCheckedThrowingContinuation { continuation in
+                    state.register(requestID: requestID, continuation: continuation)
+                    let task = Task.detached { [state] in
+                        try? await Task.sleep(nanoseconds: timeoutNanos)
+                        state.cancel(requestID: requestID, error: MetalCaptureError.timedOut)
+                    }
+                    timeoutBox.set(task)
                 }
-                timeoutBox.set(task)
+            } onCancel: {
+                timeoutBox.cancel()
+                state.cancel(requestID: requestID, error: CancellationError())
             }
-        } onCancel: {
-            timeoutBox.cancel()
-            state.cancel(requestID: requestID, error: CancellationError())
+        } catch MetalCaptureError.timedOut {
+            // If zero frames were presented since our last capture, the surface is stationary.
+            if let cached = state.stationaryFrame() {
+                return cached
+            }
+            throw MetalCaptureError.timedOut
         }
     }
 
@@ -144,26 +157,18 @@ final class MetalFrameCapture: @unchecked Sendable {
         captureDrawable(metalDrawable, on: nil)
     }
 
-    private func isSupportedPixelFormat(_ format: MTLPixelFormat) -> Bool {
-        switch format {
-        case .bgra8Unorm, .bgra8Unorm_srgb, .rgba8Unorm, .rgba8Unorm_srgb:
-            return true
-        default:
-            return false
-        }
-    }
-
     private func captureDrawable(_ drawable: CAMetalDrawable,
                                  on existingCommandBuffer: MTLCommandBuffer?) {
-        guard state.hasPendingCapture else { return }
-
         let texture = drawable.texture
         guard texture.sampleCount == 1,
               texture.width >= MIN_CAPTURE_DIMENSION,
-              texture.height >= MIN_CAPTURE_DIMENSION else {
+              texture.height >= MIN_CAPTURE_DIMENSION,
+              !drawable.layer.isHidden,
+              drawable.layer.opacity > 0.01 else {
             return
         }
-        guard isSupportedPixelFormat(texture.pixelFormat) else {
+
+        guard let bytesPerPixel = MetalCapture.bytesPerPixel(for: texture.pixelFormat) else {
             logUnsupportedFormatOnce(texture.pixelFormat)
             return
         }
@@ -171,11 +176,14 @@ final class MetalFrameCapture: @unchecked Sendable {
             logFramebufferOnlyOnce()
             return
         }
+
+        let frameIndex = state.recordPresentedFrame()
+        guard state.hasPendingCapture else { return }
         guard let (cachedQueue, continuation) = state.take() else {
             return
         }
 
-        let bytesPerRow = ((texture.width * 4 + 255) / 256) * 256
+        let bytesPerRow = ((texture.width * bytesPerPixel + 255) / 256) * 256
         let length = bytesPerRow * texture.height
         guard let buffer = buffers.acquire(from: texture.device, length: length) else {
             continuation.resume(throwing: MetalCaptureError.unavailable)
@@ -186,6 +194,7 @@ final class MetalFrameCapture: @unchecked Sendable {
             drawable: drawable,
             texture: texture,
             bytesPerRow: bytesPerRow,
+            frameIndex: frameIndex,
             buffer: buffer,
             continuation: continuation
         )
@@ -250,16 +259,16 @@ final class MetalFrameCapture: @unchecked Sendable {
         let width = request.texture.width
         let height = request.texture.height
         let pixelFormat = request.texture.pixelFormat
-        logFirstCaptureOnce(width: width, height: height, pixelFormat: pixelFormat, source: source)
-        request.continuation.resume(
-            returning: MetalCapture(
-                width: width,
-                height: height,
-                bytesPerRow: request.bytesPerRow,
-                pixelFormat: pixelFormat,
-                buffer: request.buffer
-            )
+        let capture = MetalCapture(
+            width: width,
+            height: height,
+            bytesPerRow: request.bytesPerRow,
+            pixelFormat: pixelFormat,
+            buffer: request.buffer
         )
+        state.storeStationaryFrame(capture, frameIndex: request.frameIndex)
+        logFirstCaptureOnce(width: width, height: height, pixelFormat: pixelFormat, source: source)
+        request.continuation.resume(returning: capture)
     }
 
     private func logFramebufferOnlyOnce() {
